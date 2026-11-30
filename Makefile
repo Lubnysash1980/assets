@@ -19,6 +19,7 @@ GOFMT_FILES?=$$(find . -name '*.go' | grep -v vendor)
 all: fmt lint test
 
 build:
+	@mkdir -p bin
 	@echo "  >  Building main.go to bin/assets"
 	go build $(LDFLAGS) -o bin/assets ./cmd
 
@@ -30,15 +31,9 @@ fmt:
 	@echo "  >  Format all go files"
 	gofmt -w ${GOFMT_FILES}
 
-lint-install:
-ifeq (,$(wildcard test -f bin/golangci-lint))
-	@echo "  >  Installing golint"
-	curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh | sh -s -- v1.50.1
-endif
-
-lint: lint-install
-	@echo "  >  Running golint"
-	bin/golangci-lint run --timeout=2m
+lint:
+	@command -v golangci-lint >/dev/null 2>&1 || { echo "golangci-lint is required; install it before running make lint" >&2; exit 1; }
+	golangci-lint run --timeout=2m
 
 # Assets commands.
 check: build
