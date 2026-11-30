@@ -1,17 +1,17 @@
 name: Upload S3
+
 on:
   push:
-    branches:
-      - master
-
+    branches: ["master"]
   workflow_dispatch:
     inputs:
       use-size-only:
-        description: 'Include --size-only flag in aws s3 sync command'
+        description: "Include --size-only in the AWS S3 sync"
         required: false
-        default: 'true'
+        default: "true"
 
 permissions:
+  contents: read
   id-token: write
 
 env:
@@ -19,28 +19,34 @@ env:
 
 jobs:
   upload-s3:
+    if: github.repository_owner == 'trustwallet'
     runs-on: ubuntu-latest
-
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
 
-      - name: Confiugre AWS credentials
-        uses: aws-actions/configure-aws-credentials@v2
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Sync to S3
-        if: github.repository_owner == 'trustwallet'
         shell: bash
-        run: |
-          SYNC_OPTIONS="--follow-symlinks --delete --exclude '*' --include 'dapps/*' --include 'blockchains/*'"
-          if [ "${{ github.event.inputs.use-size-only }}" == "true" ]; then
-            SYNC_OPTIONS="$SYNC_OPTIONS --size-only"
-          fi
-          eval "aws s3 sync . s3://$AWS_S3_BUCKET $SYNC_OPTIONS"
         env:
           AWS_S3_BUCKET: ${{ secrets.AWS_S3_BUCKET }}
+          USE_SIZE_ONLY: ${{ github.event.inputs['use-size-only'] || 'true' }}
+        run: |
+          if [[ -z "$AWS_S3_BUCKET" ]]; then
+            echo "AWS_S3_BUCKET is not configured" >&2
+            exit 1
+          fi
+
+          sync_options=(--follow-symlinks --delete --exclude '*' --include 'dapps/*' --include 'blockchains/*')
+          if [[ "$USE_SIZE_ONLY" == "true" ]]; then
+            sync_options+=(--size-only)
+          fi
+
+          aws s3 sync . "s3://$AWS_S3_BUCKET" "${sync_options[@]}"
 
       - name: Get changed files
         uses: jitterbit/get-changed-files@v1
@@ -48,13 +54,22 @@ jobs:
         id: files
 
       - name: Filter files to invalidate
-        run: |
-          echo "::set-output name=paths::$(echo ${{ steps.files.outputs.added_modified }} | tr ' ' '\n' | grep -E 'blockchains/|dapps/' | awk '{print "/"$1}' | tr '\n' ' ')"
         if: github.event_name == 'push'
         id: filter
+        env:
+          CHANGED_FILES: ${{ steps.files.outputs.added_modified }}
+        run: |
+          python - <<'PY'
+          import os
+
+          changed = os.environ.get("CHANGED_FILES", "").split()
+          paths = ["/" + path for path in changed if path.startswith(("blockchains/", "dapps/"))]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write("paths=" + " ".join(paths) + "\n")
+          PY
 
       - name: Invalidate CloudFront
-        if: github.repository_owner == 'trustwallet' && github.event_name == 'push' && steps.filter.outputs.paths != ''
+        if: github.event_name == 'push' && steps.filter.outputs.paths != ''
         uses: chetan/invalidate-cloudfront-action@v2
         env:
           PATHS: ${{ steps.filter.outputs.paths }}
